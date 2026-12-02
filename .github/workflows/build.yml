@@ -9,38 +9,61 @@ permissions:
 jobs:
   publish:
     name: Publish ${{ matrix.runtime }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     strategy:
       matrix:
-        include:
-          - os: ubuntu-latest
-            runtime: linux-x64
-          - os: windows-latest
-            runtime: win-x64
-    runs-on: ${{ matrix.os }}
+        runtime: [linux-x64, win-x64]
+    runs-on: [self-hosted, laplace, Laplace-UCI]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
         with:
           dotnet-version: 10.0.x
-      - name: Validate Windows setup syntax
-        shell: pwsh
+      - name: Provide the pinned PowerShell in the runner's tool cache
+        shell: bash
         run: |
-          $tokens=$null; $errors=$null
-          [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'setup-iis.ps1'),[ref]$tokens,[ref]$errors)
-          if($errors){$errors | Write-Error; exit 1}
+          set -euo pipefail
+          version=7.7.0
+          sha256=c89d9c682d2c403dfe726f3df948e359675235a5bd6fab535776de69729ca0cb
+          home="$RUNNER_TOOL_CACHE/pwsh/$version/x64"
+          if [[ ! -x "$home/pwsh" || $(cat "$home/.archive-sha256" 2>/dev/null) != "$sha256" ]]; then
+            archive=$(mktemp "$RUNNER_TEMP/powershell.XXXXXXXX")
+            next=$(mktemp -d "$RUNNER_TEMP/pwsh.XXXXXXXX")
+            trap 'rm -rf -- "$archive" "$next"' EXIT
+            curl --fail --silent --show-error --location --retry 3 -o "$archive" \
+              "https://github.com/PowerShell/PowerShell/releases/download/v$version/powershell-$version-linux-x64.tar.gz"
+            printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --status
+            tar -xzf "$archive" -C "$next"
+            chmod +x "$next/pwsh"
+            printf '%s\n' "$sha256" > "$next/.archive-sha256"
+            rm -rf -- "$home"
+            mkdir -p "$(dirname "$home")"
+            mv -T -- "$next" "$home"
+          fi
+          echo "$home" >> "$GITHUB_PATH"
+      - name: Validate Windows setup syntax
+        run: |
+          pwsh -NoProfile -Command '
+            $tokens=$null; $errors=$null
+            [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD "setup-iis.ps1"),[ref]$tokens,[ref]$errors)
+            if($errors){$errors | Write-Error; exit 1}
+          '
       - name: Validate Linux setup syntax
-        if: runner.os == 'Linux'
         run: python3 -m py_compile setup.py
       - name: Publish
         env:
           LAPLACE_UCI_BUILD_ROOT: ${{ runner.temp }}/uci-build
         run: dotnet publish src/Laplace.Uci/Laplace.Uci.csproj -c Release -r ${{ matrix.runtime }} --self-contained false -o artifacts/connector
       - name: Package installation inputs
-        shell: pwsh
         run: |
-          Copy-Item setup.py,setup-iis.ps1,README.md,configuration.example.json artifacts/
-          Set-Content artifacts/revision.txt '${{ github.sha }}'
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          cp setup.py setup-iis.ps1 README.md configuration.example.json artifacts/
+          printf '%s\n' '${{ github.sha }}' > artifacts/revision.txt
+      - continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: laplace-uci-${{ matrix.runtime }}-${{ github.sha }}
           path: artifacts/
