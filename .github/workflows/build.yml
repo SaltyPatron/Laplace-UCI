@@ -62,10 +62,3 @@ jobs:
         run: |
           cp setup.py setup-iis.ps1 README.md configuration.example.json artifacts/
           printf '%s\n' '${{ github.sha }}' > artifacts/revision.txt
-      - continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: laplace-uci-${{ matrix.runtime }}-${{ github.sha }}
-          path: artifacts/
-          if-no-files-found: error
-          retention-days: 14
