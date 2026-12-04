@@ -1,3 +1,3 @@
 # Laplace-UCI
 
-Documentation: [Laplace-Wiki](https://github.com/SaltyPatron/Laplace-Wiki/tree/main/Repositories/Laplace-UCI).
+Documentation: [Laplace-Wiki — Chess](https://github.com/SaltyPatron/Laplace-Wiki/blob/main/Sequence/Chess.md).
