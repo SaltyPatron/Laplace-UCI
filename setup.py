@@ -60,13 +60,64 @@ def scrub_connector(connector):
     return changed
 
 
+def point_current(install, release):
+    candidate = install / '.current.new'
+    if candidate.is_symlink() or candidate.exists():
+        candidate.unlink()
+    candidate.symlink_to(release.name)
+    os.replace(candidate, install / 'current')
+
+
+def publish(installation, source, revision):
+    c = json.loads(installation.read_text())
+    if c['host'].lower() != socket.gethostname().lower().split('.')[0]:
+        raise ValueError('Installation belongs to another host.')
+    if not re.fullmatch(r'[a-f0-9]{7,64}', revision):
+        raise ValueError('A source revision is required.')
+    install, service = Path(c['install_directory']), c['service']
+    if not (install / 'current').is_symlink() or not Path('/etc/systemd/system/' + service + '-restart.path').is_file():
+        raise SystemExit('UCI connector is not installed for unprivileged publication on this host: run once '
+                         'sudo python3 setup.py --installation ' + str(installation))
+    if not (source / 'laplace-uci-connect').is_file():
+        raise ValueError('Publish the Linux connector before publication.')
+    release = install / revision
+    if not release.exists():
+        temporary = Path(tempfile.mkdtemp(prefix='.release-', dir=install))
+        shutil.copytree(source, temporary, dirs_exist_ok=True)
+        for item in temporary.rglob('*'):
+            if item.is_file():
+                item.chmod(0o755 if item.name == 'laplace-uci-connect' else 0o644)
+        temporary.chmod(0o755)
+        os.replace(temporary, release)
+    point_current(install, release)
+    (install / '.restart').write_text(revision + '\n')
+    listen = c['connector']['listen'].rstrip('/') + '/health/live'
+    time.sleep(2)
+    for _ in range(60):
+        try:
+            with urllib.request.urlopen(listen, timeout=2) as response:
+                if response.status == 200:
+                    print('Published UCI connector ' + revision + ' to ' + service)
+                    return
+        except OSError:
+            pass
+        time.sleep(1)
+    raise RuntimeError('UCI connector did not answer ' + listen + ' after publishing ' + revision)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installation')
     parser.add_argument('--enrollment')
     parser.add_argument('--render')
     parser.add_argument('--refresh', help='Rewrite the installed connector and restart its service.')
+    parser.add_argument('--publish', help='Publish a new revision into an installed connector (deploy group; no root).')
+    parser.add_argument('--source', help='Published connector directory for --publish.')
+    parser.add_argument('--revision', help='Source revision for --publish.')
     args = parser.parse_args()
+    if args.publish:
+        publish(Path(args.publish), Path(args.source or ''), args.revision or '')
+        return
     if args.refresh:
         if os.geteuid() != 0:
             parser.error('Run this refresh with sudo.')
@@ -126,6 +177,10 @@ def main():
         directory.chmod(0o750 if private else 0o755)
         service_owned = directory == state or directory.parent == state
         os.chown(directory, account.pw_uid if service_owned else 0, account.pw_gid)
+    deploy_group = c.get('deploy_group')
+    if deploy_group:
+        install.chmod(0o2775)
+        os.chown(install, 0, grp.getgrnam(deploy_group).gr_gid)
     # A complete revision directory keeps the serving executable intact until publication finishes.
     revision = c['revision']
     if not re.fullmatch(r'[a-f0-9]{7,64}', revision):
@@ -139,6 +194,7 @@ def main():
                 item.chmod(0o755 if item.name == 'laplace-uci-connect' else 0o644)
         temporary.chmod(0o755)
         os.replace(temporary, release)
+    point_current(install, release)
     connector = c['connector']
     scrub_connector(connector)
     config_path = configuration / 'connector.json'
@@ -176,8 +232,11 @@ def main():
     common = f'User={user}\nGroup={grp.getgrgid(account.pw_gid).gr_name}\nUMask=0077\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nReadWritePaths={state}\nRestart=on-failure\nRestartSec=5\n'
     units = Path('/etc/systemd/system')
     write(units / (service + '-credentials.service'), '[Unit]\nDescription=Scoped UCI OpenBao credentials\nAfter=network-online.target\nWants=network-online.target\n[Service]\n' + common + f'ExecStart={bao} agent -config={configuration}/agent.hcl\n[Install]\nWantedBy=multi-user.target\n', 0o644)
-    write(units / (service + '.service'), f'[Unit]\nDescription=Configured Laplace UCI transport\nRequires={service}-credentials.service\nAfter={service}-credentials.service\n[Service]\n' + common + f'WorkingDirectory={state}\nExecStart={release}/laplace-uci-connect serve --configuration {config_path}\n[Install]\nWantedBy=multi-user.target\n', 0o644)
+    write(units / (service + '.service'), f'[Unit]\nDescription=Configured Laplace UCI transport\nRequires={service}-credentials.service\nAfter={service}-credentials.service\n[Service]\n' + common + f'WorkingDirectory={state}\nExecStart={install}/current/laplace-uci-connect serve --configuration {config_path}\n[Install]\nWantedBy=multi-user.target\n', 0o644)
+    write(units / (service + '-restart.path'), f'[Unit]\nDescription=Restart {service} when a deployment publishes a revision\n[Path]\nPathChanged={install}/.restart\n[Install]\nWantedBy=multi-user.target\n', 0o644)
+    write(units / (service + '-restart.service'), f'[Unit]\nDescription=Restart {service} for a publication\n[Service]\nType=oneshot\nExecStart=/usr/bin/systemctl restart {service}.service\n', 0o644)
     run(['systemctl', 'daemon-reload'])
+    run(['systemctl', 'enable', '--now', service + '-restart.path'])
     run(['systemctl', 'stop', service + '-credentials.service'])
     (state / 'candidate.json').unlink(missing_ok=True)
     before = time.time()
@@ -237,7 +296,7 @@ def main():
     candidate = entrypoint.with_name(entrypoint.name + '.new')
     if candidate.exists() or candidate.is_symlink():
         raise ValueError('CLI publication is already staged at ' + str(candidate))
-    candidate.symlink_to(release / 'laplace-uci-connect')
+    candidate.symlink_to(install / 'current' / 'laplace-uci-connect')
     os.replace(candidate, entrypoint)
     if enrollment_path.resolve() != (configuration / 'enrollment.json').resolve():
         enrollment_path.unlink()
