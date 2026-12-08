@@ -20,7 +20,7 @@
         "label": "Laplace monorepo on hart-server",
         "implementation": "laplace-mono",
         "environment": "staging",
-        "knowledge": "hart-server/laplace-mono",
+        "knowledge": "hart-server/laplace",
         "transport": "process",
         "executable": "/opt/laplace/app/uci/laplace-uci",
         "arguments": [ "uci", "--engine", "laplace" ],

@@ -19,11 +19,11 @@
     "serverTokenFile": "/var/lib/laplace-mono-uci/secrets/server.token",
     "maxSessions": 2,
     "profiles": {
-      "mono-production": {
+      "mono-prod": {
         "label": "Laplace monorepo on hart-prod",
         "implementation": "laplace-mono",
         "environment": "production",
-        "knowledge": "hart-prod/laplace",
+        "knowledge": "hart-server/laplace",
         "transport": "process",
         "executable": "/opt/laplace/app/uci/laplace-uci",
         "arguments": [
@@ -39,6 +39,16 @@
           "LAPLACE_INSTALL_PREFIX": "/opt/laplace",
           "LAPLACE_OPS_LOG_DIR": "/var/lib/laplace-mono-uci/logs"
         },
+        "workingDirectory": "/var/lib/laplace-mono-uci"
+      },
+      "stockfish-production": {
+        "label": "Stockfish on hart-prod",
+        "implementation": "stockfish",
+        "environment": "production",
+        "knowledge": "none",
+        "transport": "process",
+        "executable": "/repos/deps/sources/stockfish/src/stockfish",
+        "arguments": [],
         "workingDirectory": "/var/lib/laplace-mono-uci"
       }
     }

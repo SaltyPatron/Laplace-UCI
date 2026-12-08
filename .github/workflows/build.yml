@@ -62,3 +62,18 @@ jobs:
         run: |
           cp setup.py setup-iis.ps1 README.md configuration.example.json artifacts/
           printf '%s\n' '${{ github.sha }}' > artifacts/revision.txt
+  deploy:
+    needs: publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, laplace, Laplace-UCI]
+    timeout-minutes: 10
+    steps:
+      - name: Deploy this exact revision through Operations
+        env:
+          GH_TOKEN: ${{ secrets.LAPLACE_CHECKOUT }}
+          OWNER: ${{ github.repository_owner }}
+          REPOSITORY: ${{ github.repository }}
+          REVISION: ${{ github.sha }}
+        run: |
+          gh api "repos/$OWNER/Laplace-Operations/dispatches" -f event_type=main-merged \
+            -f "client_payload[repository]=$REPOSITORY" -f "client_payload[sha]=$REVISION"
