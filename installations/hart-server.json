@@ -26,8 +26,17 @@
         "arguments": [ "uci", "--engine", "laplace" ],
         "environmentFiles": [ "/var/lib/laplace-mono-uci/secrets/engine.env" ],
         "variables": {
-          "LD_LIBRARY_PATH": "/opt/laplace/app:/opt/laplace/lib",
+          "LD_LIBRARY_PATH": "/opt/laplace/app/uci:/opt/laplace/app:/opt/laplace/lib",
           "LAPLACE_INSTALL_PREFIX": "/opt/laplace",
+          "LAPLACE_PERFCACHE_BIN": "/opt/laplace/share/laplace/tier0.bin",
+          "LAPLACE_TIER0": "/opt/laplace/share/laplace/tier0.bin",
+          "LAPLACE_FLAGS": "/opt/laplace/share/laplace/tier0.flags",
+          "LAPLACE_HIGHWAY": "/opt/laplace/share/laplace/highway.bin",
+          "LAPLACE_CHESS": "/opt/laplace/share/laplace/tier0.chess",
+          "LAPLACE_RECIPES": "/opt/laplace/share/laplace/recipes",
+          "LAPLACE_GRAMMARS": "/opt/laplace/app/cli/grammars",
+          "LAPLACE_MANIFEST": "/opt/laplace/share/laplace/manifest",
+          "LAPLACE_FIRMWARE": "/opt/laplace/share/laplace/firmware/program.firmware",
           "LAPLACE_OPS_LOG_DIR": "/var/lib/laplace-mono-uci/logs"
         },
         "workingDirectory": "/var/lib/laplace-mono-uci"
