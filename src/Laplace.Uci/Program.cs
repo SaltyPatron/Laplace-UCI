@@ -10,14 +10,37 @@ try
     var command = args.FirstOrDefault() ?? "help";
     if (command == "help")
     {
-        Console.WriteLine("laplace-uci-connect catalog|connect|verify|serve [--configuration FILE] [--profile NAME]");
+        Console.WriteLine("laplace-uci-connect catalog|connect|verify|serve|--where [--config|--configuration|-C FILE] [--profile NAME]");
         Console.WriteLine("verify --endpoint WSS_URL checks a serving connector with this installation's server token.");
-        Console.WriteLine("Configuration: --configuration, LAPLACE_UCI_CONFIG, then the user's Laplace/uci/configuration.json application-config file.");
+        Console.WriteLine("Configuration: --config/--configuration/-C, LAPLACE_UCI_CONFIG, then the user's Laplace/uci/configuration.json application-config file.");
         return 0;
     }
-    var configurationPath = args.Contains("--configuration") ? Value("--configuration")
-        : Environment.GetEnvironmentVariable("LAPLACE_UCI_CONFIG")
-          ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Laplace", "uci", "configuration.json");
+    string configSource;
+    string configurationPath;
+    if (args.Contains("--configuration")) { configSource = "cli"; configurationPath = Value("--configuration"); }
+    else if (args.Contains("--config")) { configSource = "cli"; configurationPath = Value("--config"); }
+    else if (args.Contains("-C")) { configSource = "cli"; configurationPath = Value("-C"); }
+    else if (Environment.GetEnvironmentVariable("LAPLACE_UCI_CONFIG") is { Length: > 0 } envCfg) { configSource = "env"; configurationPath = envCfg; }
+    else
+    {
+        configSource = "default";
+        configurationPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Laplace", "uci", "configuration.json");
+    }
+    if (command == "--where" || args.Contains("--where"))
+    {
+        var exists = File.Exists(configurationPath);
+        ConnectorConfiguration? loaded = exists ? ConnectorConfiguration.Read(configurationPath) : null;
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            implementation = "laplace-uci-connect",
+            config_source = configSource,
+            configuration = Path.GetFullPath(configurationPath),
+            exists,
+            listen = loaded?.Listen ?? "",
+            profiles = loaded?.Profiles.Keys.ToArray() ?? [],
+        }, new JsonSerializerOptions(ConnectorConfiguration.Json) { WriteIndented = true }));
+        return 0;
+    }
     var config = ConnectorConfiguration.Read(configurationPath);
     using var lifetime = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; lifetime.Cancel(); };

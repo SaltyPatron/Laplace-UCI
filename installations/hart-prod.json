@@ -37,7 +37,6 @@
         "variables": {
           "LD_LIBRARY_PATH": "/opt/laplace/app/uci:/opt/laplace/app:/opt/laplace/lib",
           "LAPLACE_INSTALL_PREFIX": "/opt/laplace",
-          "LAPLACE_PERFCACHE_BIN": "/opt/laplace/share/laplace/tier0.bin",
           "LAPLACE_TIER0": "/opt/laplace/share/laplace/tier0.bin",
           "LAPLACE_FLAGS": "/opt/laplace/share/laplace/tier0.flags",
           "LAPLACE_HIGHWAY": "/opt/laplace/share/laplace/highway.bin",
