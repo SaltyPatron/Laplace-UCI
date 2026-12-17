@@ -162,6 +162,7 @@ public sealed class UciConnectorTests
     [Fact]
     public async Task RelayAsync_ForwardsBothDirectionsAndStopsOnQuit()
     {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var leftIn = Channel.CreateUnbounded<string>();
         var leftOut = Channel.CreateUnbounded<string>();
         var rightIn = Channel.CreateUnbounded<string>();
@@ -170,17 +171,20 @@ public sealed class UciConnectorTests
         var left = new ChannelUciConnection(leftIn, leftOut);
         var right = new ChannelUciConnection(rightIn, rightOut);
 
-        await leftIn.Writer.WriteAsync("uci");
-        await rightIn.Writer.WriteAsync("uciok");
-        await leftIn.Writer.WriteAsync("quit");
+        var relay = Connections.RelayAsync(left, right, cts.Token);
+
+        await leftIn.Writer.WriteAsync("uci", cts.Token);
+        Assert.Equal("uci", await rightOut.Reader.ReadAsync(cts.Token));
+
+        await rightIn.Writer.WriteAsync("uciok", cts.Token);
+        Assert.Equal("uciok", await leftOut.Reader.ReadAsync(cts.Token));
+
+        await leftIn.Writer.WriteAsync("quit", cts.Token);
+        Assert.Equal("quit", await rightOut.Reader.ReadAsync(cts.Token));
+
         leftIn.Writer.Complete();
         rightIn.Writer.Complete();
-
-        await Connections.RelayAsync(left, right, CancellationToken.None);
-
-        Assert.Equal("uci", await rightOut.Reader.ReadAsync());
-        Assert.Equal("quit", await rightOut.Reader.ReadAsync());
-        Assert.Equal("uciok", await leftOut.Reader.ReadAsync());
+        await relay;
     }
 
     [Fact]
@@ -242,7 +246,12 @@ public sealed class UciConnectorTests
             }));
 
             var dllPath = typeof(ConnectorConfiguration).Assembly.Location;
-            proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("dotnet")
+            var exeName = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+            var candidateHost = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..", exeName));
+            var dotnetHost = File.Exists(candidateHost) ? candidateHost : "dotnet";
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var stderr = new StringBuilder();
+            proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dotnetHost)
             {
                 ArgumentList = { dllPath, "serve", "--config", cfgPath },
                 UseShellExecute = false,
@@ -251,37 +260,42 @@ public sealed class UciConnectorTests
                 CreateNoWindow = true
             });
             Assert.NotNull(proc);
+            proc.ErrorDataReceived += (_, e) => { if (e.Data is not null) lock (stderr) stderr.AppendLine(e.Data); };
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
 
-            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}"), Timeout = TimeSpan.FromSeconds(5) };
             HttpResponseMessage? health = null;
-            for (int attempt = 0; attempt < 40; attempt++)
+            for (int attempt = 0; attempt < 50; attempt++)
             {
+                if (proc.HasExited)
+                    throw new InvalidOperationException($"laplace-uci-connect exited ({proc.ExitCode}): {stderr}");
                 try
                 {
-                    health = await http.GetAsync("/health/live");
+                    health = await http.GetAsync("/health/live", cts.Token);
                     if (health.IsSuccessStatusCode) break;
                 }
                 catch (HttpRequestException) { }
-                await Task.Delay(100);
+                await Task.Delay(100, cts.Token);
             }
             Assert.NotNull(health);
             Assert.Equal(HttpStatusCode.OK, health!.StatusCode);
 
             // Missing auth -> 401
-            var r401 = await http.GetAsync("/uci/ws_only");
+            var r401 = await http.GetAsync("/uci/ws_only", cts.Token);
             Assert.Equal(HttpStatusCode.Unauthorized, r401.StatusCode);
 
             // Auth without WebSocket upgrade -> 400
             using var req400 = new HttpRequestMessage(HttpMethod.Get, "/uci/ws_only");
             req400.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            var r400 = await http.SendAsync(req400);
+            var r400 = await http.SendAsync(req400, cts.Token);
             Assert.Equal(HttpStatusCode.BadRequest, r400.StatusCode);
 
             // WebSocket upgrade to non-process profile -> 404
             using var ws = new ClientWebSocket();
             ws.Options.SetRequestHeader("Authorization", "Bearer " + token);
             var wsEx = await Assert.ThrowsAsync<WebSocketException>(() =>
-                ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/uci/ws_only"), CancellationToken.None));
+                ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/uci/ws_only"), cts.Token));
             Assert.Contains("404", wsEx.Message);
         }
         finally
@@ -289,7 +303,8 @@ public sealed class UciConnectorTests
             if (proc is not null && !proc.HasExited)
             {
                 proc.Kill(entireProcessTree: true);
-                await proc.WaitForExitAsync();
+                using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try { await proc.WaitForExitAsync(exitCts.Token); } catch (OperationCanceledException) { }
             }
             proc?.Dispose();
             dir.Delete(recursive: true);
