@@ -54,6 +54,10 @@ jobs:
           '
       - name: Validate Linux setup syntax
         run: python3 -m py_compile setup.py
+      - name: Run unit tests
+        env:
+          LAPLACE_UCI_BUILD_ROOT: ${{ runner.temp }}/uci-build
+        run: dotnet test tests/Laplace.Uci.Tests/Laplace.Uci.Tests.csproj -c Release
       - name: Publish
         env:
           LAPLACE_UCI_BUILD_ROOT: ${{ runner.temp }}/uci-build

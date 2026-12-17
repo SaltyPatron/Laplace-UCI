@@ -103,6 +103,7 @@ public sealed class TextConnection(TextReader input, TextWriter output, int maxL
 
 public sealed class ProcessConnection : IUciConnection
 {
+    private static readonly SemaphoreSlim StderrGate = new(1, 1);
     private readonly Process process;
     private readonly TextConnection text;
     private readonly Task errors;
@@ -159,7 +160,17 @@ public sealed class ProcessConnection : IUciConnection
             var buffer = new char[4096];
             int count;
             while ((count = await process.StandardError.ReadAsync(buffer)) != 0)
-                await Console.Error.WriteAsync(buffer.AsMemory(0, count));
+            {
+                await StderrGate.WaitAsync();
+                try
+                {
+                    await Console.Error.WriteAsync(buffer.AsMemory(0, count));
+                }
+                finally
+                {
+                    StderrGate.Release();
+                }
+            }
         });
     }
     public ValueTask SendAsync(string line, CancellationToken ct) => text.SendAsync(line, ct);
@@ -212,5 +223,30 @@ public sealed class WebSocketConnection(WebSocket socket, int limit) : IUciConne
             }
         }
     }
-    public ValueTask DisposeAsync() { socket.Abort(); socket.Dispose(); return ValueTask.CompletedTask; }
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                using var closeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                try
+                {
+                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "closed", closeTimeout.Token);
+                }
+                catch
+                {
+                    socket.Abort();
+                }
+            }
+            else if (socket.State is WebSocketState.Connecting or WebSocketState.CloseSent)
+            {
+                socket.Abort();
+            }
+        }
+        finally
+        {
+            socket.Dispose();
+        }
+    }
 }

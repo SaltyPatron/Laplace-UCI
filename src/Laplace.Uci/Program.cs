@@ -5,9 +5,8 @@ using Laplace.Uci;
 
 try
 {
-    string Value(string name) => Array.IndexOf(args, name) is var i && i >= 0 && i + 1 < args.Length
-        ? args[i + 1] : throw new ArgumentException($"Missing {name}.");
-    var command = args.FirstOrDefault() ?? "help";
+    var parsed = UciCli.Parse(args);
+    var command = parsed.Command;
     if (command == "help")
     {
         Console.WriteLine("laplace-uci-connect catalog|connect|verify|serve|--where [--config|--configuration|-C FILE] [--profile NAME]");
@@ -15,18 +14,9 @@ try
         Console.WriteLine("Configuration: --config/--configuration/-C, LAPLACE_UCI_CONFIG, then the user's Laplace/uci/configuration.json application-config file.");
         return 0;
     }
-    string configSource;
-    string configurationPath;
-    if (args.Contains("--configuration")) { configSource = "cli"; configurationPath = Value("--configuration"); }
-    else if (args.Contains("--config")) { configSource = "cli"; configurationPath = Value("--config"); }
-    else if (args.Contains("-C")) { configSource = "cli"; configurationPath = Value("-C"); }
-    else if (Environment.GetEnvironmentVariable("LAPLACE_UCI_CONFIG") is { Length: > 0 } envCfg) { configSource = "env"; configurationPath = envCfg; }
-    else
-    {
-        configSource = "default";
-        configurationPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Laplace", "uci", "configuration.json");
-    }
-    if (command == "--where" || args.Contains("--where"))
+    var configSource = parsed.ConfigSource;
+    var configurationPath = parsed.ConfigurationPath;
+    if (command == "--where")
     {
         var exists = File.Exists(configurationPath);
         ConnectorConfiguration? loaded = exists ? ConnectorConfiguration.Read(configurationPath) : null;
@@ -54,11 +44,11 @@ try
     }
     if (command is "connect" or "verify")
     {
-        var id = Value("--profile");
+        var id = parsed.Profile!;
         var profile = config.Get(id);
-        if(command == "verify" && args.Contains("--endpoint"))
+        if (command == "verify" && parsed.Endpoint is not null)
         {
-            var endpoint = Value("--endpoint");
+            var endpoint = parsed.Endpoint;
             _ = ConnectorConfiguration.WebSocketEndpoint(endpoint, config.ServerTokenFile);
             profile = profile with { Transport="websocket", Endpoint=endpoint, TokenFile=config.ServerTokenFile,
                 Executable=null, Release=null, EnvironmentFiles=[], Variables=[], WorkingDirectory=null };
@@ -74,18 +64,18 @@ try
         {
             lifetime.CancelAfter(TimeSpan.FromSeconds(120));
             var lines = new List<string>();
-            async Task Until(string prefix)
+            async Task<string> Until(string prefix)
             {
                 while (await engine.ReceiveAsync(lifetime.Token) is { } line)
                 {
                     if (line.StartsWith("info string ")) Console.Error.WriteLine(line);
-                    if (line.StartsWith("id ") || line.StartsWith("bestmove ") || line.StartsWith("info string providers")
+                    if (line.StartsWith("id ") || line == "bestmove" || line.StartsWith("bestmove ") || line.StartsWith("info string providers")
                         || line.StartsWith("info string laplace database ") || line.StartsWith("info string laplace knowledge "))
                     {
                         if (lines.Count == 256) lines.RemoveAt(0);
                         lines.Add(line);
                     }
-                    if (line == prefix || line.StartsWith(prefix + " ")) return;
+                    if (line == prefix || line.StartsWith(prefix + " ")) return line;
                 }
                 throw new IOException($"Engine closed before {prefix}.");
             }
@@ -94,8 +84,9 @@ try
             await engine.SendAsync("ucinewgame", lifetime.Token);
             await engine.SendAsync("isready", lifetime.Token); await Until("readyok");
             await engine.SendAsync("position startpos", lifetime.Token);
-            await engine.SendAsync("go depth 1", lifetime.Token); await Until("bestmove");
-            if (lines.Last() is "bestmove 0000" or "bestmove (none)") throw new IOException("Engine produced no move from the initial position.");
+            await engine.SendAsync("go depth 1", lifetime.Token);
+            var bestMoveLine = await Until("bestmove");
+            _ = UciCli.ValidateBestMove(bestMoveLine);
             Console.WriteLine(JsonSerializer.Serialize(new { profile = id, profile.Implementation, profile.Environment,
                 profile.Knowledge, profile.Transport, profile.Endpoint, verifiedUtc = DateTimeOffset.UtcNow, lines }, ConnectorConfiguration.Json));
         }
@@ -110,7 +101,7 @@ try
     var app = builder.Build();
     app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15), KeepAliveTimeout = TimeSpan.FromSeconds(15) });
     using var slots = new SemaphoreSlim(config.MaxSessions);
-    var assemblyHash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(typeof(ConnectorConfiguration).Assembly.Location)));
+    var assemblyHash = UciCli.ComputeAssemblyHash();
     app.MapGet("/health/live", () => Results.Json(new { service = "laplace-uci", live = true, assembly_sha256 = assemblyHash }));
     app.Map("/uci/{profile}", async (HttpContext context, string profile) =>
     {
