@@ -137,6 +137,17 @@ if($Package){
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'IIS, machine certificate and service installation require an elevated setup operation.'}
 $root=$c.directory;$private=Join-Path $root 'agent';$state=Join-Path $root 'state';$web=Join-Path $root ('releases/'+$c.revision);$hostDirectory=Join-Path $root 'web'
+foreach($legacyService in @('laplace-mono-uci-credentials',($c.site+'-credentials')) | Select-Object -Unique){
+    $svc=Get-Service -Name $legacyService -ErrorAction SilentlyContinue
+    if($svc){
+        if($svc.Status -ne 'Stopped'){Stop-Service -Name $legacyService -Force -ErrorAction SilentlyContinue}
+        & sc.exe delete $legacyService 2>&1 | Out-Null
+    }
+}
+foreach($legacyFile in 'agent.hcl','role-id','secret-id','role_id','secret_id','enrollment.json'){
+    $candidate=Join-Path $private $legacyFile
+    if(Test-Path -LiteralPath $candidate -PathType Leaf){Remove-Item -LiteralPath $candidate -Force}
+}
 Add-Type -Path "$env:windir/System32/inetsrv/Microsoft.Web.Administration.dll"
 $engineDirectory=Split-Path -Parent $c.engine
 if($c.engine_directory){
