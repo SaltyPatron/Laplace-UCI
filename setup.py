@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the configured Linux UCI service and its scoped OpenBao credential agent."""
+"""Install and publish the configured Linux UCI service using host-local secret files."""
 import argparse
 import grp
 import json
@@ -108,8 +108,7 @@ def publish(installation, source, revision):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installation')
-    parser.add_argument('--enrollment')
-    parser.add_argument('--render')
+    parser.add_argument('--secrets', help='Optional local JSON file containing UCI secret fields to write into state/secrets')
     parser.add_argument('--refresh', help='Rewrite the installed connector and restart its service.')
     parser.add_argument('--publish', help='Publish a new revision into an installed connector (deploy group; no root).')
     parser.add_argument('--source', help='Published connector directory for --publish.')
@@ -134,23 +133,11 @@ def main():
         run(['systemctl', 'restart', c['service'] + '.service'])
         write(configuration / 'refresh-receipt.json', json.dumps({'refreshed_at': time.time()}), 0o644)
         return
-    if args.render:
-        c = json.loads(Path(args.render).read_text())
-        state = Path(c['state_directory'])
-        record = json.loads((state / 'candidate.json').read_text())
-        for field, filename in c['secret_files'].items():
-            if Path(filename).name != filename or not isinstance(record.get(field), str) or not record[field]:
-                raise ValueError('Missing or invalid UCI credential field: ' + field)
-            write(state / 'secrets' / filename, record[field])
-        write(state / 'credential-receipt.json', json.dumps({'source': 'openbao-agent', 'rendered_at': time.time()}))
-        return
     if not args.installation:
         parser.error('--installation is required.')
     if os.geteuid() != 0:
         parser.error('Run this installation operation with sudo.')
     c = json.loads(Path(args.installation).read_text())
-    enrollment_path = Path(args.enrollment) if args.enrollment else Path(c['configuration_directory']) / 'enrollment.json'
-    enrollment = json.loads(enrollment_path.read_text())
     if c['host'].lower() != socket.gethostname().lower().split('.')[0]:
         raise ValueError('Installation belongs to another host.')
     user, service = c['user'], c['service']
@@ -159,8 +146,6 @@ def main():
     for key in ['install_directory', 'state_directory', 'configuration_directory', 'publish_directory']:
         if not re.fullmatch(r'/[a-zA-Z0-9_./-]+', c[key]) or '..' in Path(c[key]).parts:
             raise ValueError('Invalid installation path: ' + key)
-    if not enrollment['address'].startswith('https://') or not re.fullmatch(r'kv/data/[a-zA-Z0-9_/-]+', enrollment['record']):
-        raise ValueError('OpenBao enrollment requires HTTPS and one explicit KV record.')
     source = Path(c['publish_directory']).resolve()
     if not (source / 'laplace-uci-connect').is_file():
         raise ValueError('Publish the Linux connector before installation.')
@@ -181,7 +166,6 @@ def main():
     if deploy_group:
         install.chmod(0o2775)
         os.chown(install, 0, grp.getgrnam(deploy_group).gr_gid)
-    # A complete revision directory keeps the serving executable intact until publication finishes.
     revision = c['revision']
     if not re.fullmatch(r'[a-f0-9]{7,64}', revision):
         raise ValueError('A source revision is required.')
@@ -198,7 +182,6 @@ def main():
     connector = c['connector']
     scrub_connector(connector)
     config_path = configuration / 'connector.json'
-    write(configuration / 'enrollment.json', json.dumps(enrollment))
     write(configuration / 'installation.json', json.dumps(c), 0o640)
     os.chown(configuration / 'installation.json', 0, account.pw_gid)
     write(configuration / 'setup.py', Path(__file__).read_text(), 0o644)
@@ -209,45 +192,24 @@ def main():
             raise ValueError('Public supporting files must be text inside the configuration directory.')
         write(configuration / filename, content, 0o640)
         os.chown(configuration / filename, 0, account.pw_gid)
-    for name in ['role_id', 'secret_id']:
-        write(configuration / name, enrollment[name], 0o640)
-        os.chown(configuration / name, 0, account.pw_gid)
-    j = json.dumps
-    agent = 'vault { address = ' + j(enrollment['address']) + ' }\n'
-    agent += 'auto_auth { method "approle" { config = {\n'
-    agent += 'role_id_file_path = ' + j(str(configuration / 'role_id')) + '\n'
-    agent += 'secret_id_file_path = ' + j(str(configuration / 'secret_id')) + '\nremove_secret_id_file_after_reading = false\n} } }\n'
-    agent += 'template_config { static_secret_render_interval = "1m"\nexit_on_retry_failure = true }\n'
-    for field, filename in c['secret_files'].items():
-        if not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]*', field) or Path(filename).name != filename:
-            raise ValueError('Secret templates must name a field and a file within the private secret directory.')
-    template = '{{ with secret "' + enrollment['record'] + '" }}{{ .Data.data | toJSON }}{{ end }}'
-    agent += 'template { contents = ' + j(template) + '\ndestination = ' + j(str(state / 'candidate.json')) + '\nperms = "0600"\nbackup = false\nerror_on_missing_key = true\n'
-    agent += 'exec { command = ' + j(['/usr/bin/python3', str(configuration / 'setup.py'), '--render', str(configuration / 'installation.json')]) + '\ntimeout = "30s"\n}\n}\n'
-    write(configuration / 'agent.hcl', agent, 0o640)
-    os.chown(configuration / 'agent.hcl', 0, account.pw_gid)
-    bao = shutil.which('bao')
-    if not bao:
-        raise ValueError('Install the OpenBao CLI before setup.')
+    if args.secrets:
+        record = json.loads(Path(args.secrets).read_text())
+        for field, filename in c.get('secret_files', {}).items():
+            if Path(filename).name != filename or not isinstance(record.get(field), str) or not record[field]:
+                raise ValueError('Missing or invalid UCI credential field: ' + field)
+            write(state / 'secrets' / filename, record[field], 0o600, owner=account)
+        write(state / 'credential-receipt.json', json.dumps({'source': 'host-local', 'rendered_at': time.time()}), 0o640, owner=account)
+    else:
+        for field, filename in c.get('secret_files', {}).items():
+            if not (state / 'secrets' / filename).is_file():
+                raise ValueError('Missing host-local UCI credential file: ' + str(state / 'secrets' / filename))
     common = f'User={user}\nGroup={grp.getgrgid(account.pw_gid).gr_name}\nUMask=0077\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nReadWritePaths={state}\nRestart=on-failure\nRestartSec=5\n'
     units = Path('/etc/systemd/system')
-    write(units / (service + '-credentials.service'), '[Unit]\nDescription=Scoped UCI OpenBao credentials\nAfter=network-online.target\nWants=network-online.target\n[Service]\n' + common + f'ExecStart={bao} agent -config={configuration}/agent.hcl\n[Install]\nWantedBy=multi-user.target\n', 0o644)
-    write(units / (service + '.service'), f'[Unit]\nDescription=Configured Laplace UCI transport\nRequires={service}-credentials.service\nAfter={service}-credentials.service\n[Service]\n' + common + f'WorkingDirectory={state}\nExecStart={install}/current/laplace-uci-connect serve --configuration {config_path}\n[Install]\nWantedBy=multi-user.target\n', 0o644)
+    write(units / (service + '.service'), f'[Unit]\nDescription=Configured Laplace UCI transport\nAfter=network-online.target\n[Service]\n' + common + f'WorkingDirectory={state}\nExecStart={install}/current/laplace-uci-connect serve --configuration {config_path}\n[Install]\nWantedBy=multi-user.target\n', 0o644)
     write(units / (service + '-restart.path'), f'[Unit]\nDescription=Restart {service} when a deployment publishes a revision\n[Path]\nPathChanged={install}/.restart\n[Install]\nWantedBy=multi-user.target\n', 0o644)
     write(units / (service + '-restart.service'), f'[Unit]\nDescription=Restart {service} for a publication\n[Service]\nType=oneshot\nExecStart=/usr/bin/systemctl restart {service}.service\n', 0o644)
     run(['systemctl', 'daemon-reload'])
     run(['systemctl', 'enable', '--now', service + '-restart.path'])
-    run(['systemctl', 'stop', service + '-credentials.service'])
-    (state / 'candidate.json').unlink(missing_ok=True)
-    before = time.time()
-    run(['systemctl', 'enable', '--now', service + '-credentials.service'])
-    for _ in range(60):
-        receipt = state / 'credential-receipt.json'
-        if receipt.exists() and json.loads(receipt.read_text())['rendered_at'] >= before and all((state / 'secrets' / f).is_file() for f in c['secret_files'].values()):
-            break
-        time.sleep(1)
-    else:
-        raise RuntimeError('The workload agent has not rendered every credential; inspect its journal.')
     run(['systemctl', 'enable', service + '.service'])
     run(['systemctl', 'restart', service + '.service'])
     for _ in range(20):
@@ -298,9 +260,7 @@ def main():
         raise ValueError('CLI publication is already staged at ' + str(candidate))
     candidate.symlink_to(install / 'current' / 'laplace-uci-connect')
     os.replace(candidate, entrypoint)
-    if enrollment_path.resolve() != (configuration / 'enrollment.json').resolve():
-        enrollment_path.unlink()
-    print('Installed ' + service + ' and ' + str(entrypoint) + '; OpenBao rendered credentials and the listener answered. Run verify for each engine profile.')
+    print('Installed ' + service + ' and ' + str(entrypoint) + '; host-local credentials verified and listener answered. Run verify for each engine profile.')
 
 
 if __name__ == '__main__':
