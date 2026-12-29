@@ -2,6 +2,7 @@
 """Install and publish the configured Linux UCI service using host-local secret files."""
 import argparse
 import grp
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -80,7 +81,26 @@ def publish(installation, source, revision):
                          'sudo python3 setup.py --installation ' + str(installation))
     if not (source / 'laplace-uci-connect').is_file():
         raise ValueError('Publish the Linux connector before publication.')
+    def invocation():
+        return subprocess.check_output(
+            ['systemctl', 'show', '-p', 'InvocationID', '--value', service], text=True).strip()
+
+    def inventory(directory):
+        result = {}
+        for item in directory.rglob('*'):
+            if item.is_symlink():
+                raise ValueError('Unexpected link in UCI release: ' + str(item))
+            if item.is_file():
+                result[item.relative_to(directory)] = hashlib.sha256(item.read_bytes()).digest()
+        return result
+
+    if not os.access(install, os.W_OK):
+        raise PermissionError(f"{install} must be writable by the declared deployment group {c.get('deploy_group')}")
+    run(['systemctl', 'is-active', '--quiet', service + '-restart.path'])
+    previous = invocation()
     release = install / revision
+    if release.is_symlink():
+        raise ValueError('Refusing linked release directory: ' + str(release))
     if not release.exists():
         temporary = Path(tempfile.mkdtemp(prefix='.release-', dir=install))
         shutil.copytree(source, temporary, dirs_exist_ok=True)
@@ -89,6 +109,8 @@ def publish(installation, source, revision):
                 item.chmod(0o755 if item.name == 'laplace-uci-connect' else 0o644)
         temporary.chmod(0o755)
         os.replace(temporary, release)
+    if inventory(source) != inventory(release):
+        raise RuntimeError('UCI release bytes differ from the selected package: ' + revision)
     point_current(install, release)
     (install / '.restart').write_text(revision + '\n')
     listen = c['connector']['listen'].rstrip('/') + '/health/live'
@@ -96,8 +118,11 @@ def publish(installation, source, revision):
     for _ in range(60):
         try:
             with urllib.request.urlopen(listen, timeout=2) as response:
-                if response.status == 200:
-                    print('Published UCI connector ' + revision + ' to ' + service)
+                current = invocation()
+                if (response.status == 200 and current and current != previous
+                        and (install / 'current').resolve() == release.resolve()
+                        and subprocess.run(['systemctl', 'is-active', '--quiet', service]).returncode == 0):
+                    print(f'Published UCI connector {revision} to {service} invocation {current}')
                     return
         except OSError:
             pass

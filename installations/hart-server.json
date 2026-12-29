@@ -1,5 +1,6 @@
 {
   "host": "hart-server",
+  "deploy_group": "laplace-runner",
   "user": "laplace-mono-uci",
   "service": "laplace-mono-uci",
   "revision": "REPLACE_WITH_PUBLISHED_REVISION",
