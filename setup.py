@@ -65,11 +65,55 @@ def point_current(install, release):
     candidate = install / '.current.new'
     if candidate.is_symlink() or candidate.exists():
         candidate.unlink()
-    candidate.symlink_to(release.name)
+    candidate.symlink_to(release.relative_to(install))
     os.replace(candidate, install / 'current')
 
 
-def publish(installation, source, revision):
+def inventory(directory):
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError('Invalid connector directory: ' + str(directory))
+    files = {}
+    for item in directory.rglob('*'):
+        if item.is_symlink() or not (item.is_file() or item.is_dir()):
+            raise ValueError('Unexpected entry in UCI release: ' + str(item))
+        if item.is_file():
+            files[item.relative_to(directory).as_posix()] = hashlib.sha256(item.read_bytes()).hexdigest()
+    return files
+
+
+def prepare_release(install, source, revision):
+    """Keep different builds of the same source immutable and independently verifiable."""
+    selected = inventory(source)
+    if 'revision.txt' in selected and (source / 'revision.txt').read_text().strip() != revision:
+        raise ValueError('UCI package revision differs from selected revision')
+    digest = hashlib.sha256(json.dumps(selected, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    generation = install / ('sha256-' + digest)
+    if generation.is_symlink():
+        raise ValueError('Refusing linked UCI generation: ' + str(generation))
+    if not generation.exists():
+        generation.mkdir(mode=0o755)
+        generation.chmod(0o755)
+    if generation.stat().st_mode & 0o001 == 0:
+        raise PermissionError('The connector service must be able to traverse ' + str(generation))
+    release = generation / revision
+    if release.is_symlink():
+        raise ValueError('Refusing linked release directory: ' + str(release))
+    if not release.exists():
+        with tempfile.TemporaryDirectory(prefix='.release-', dir=generation) as work:
+            candidate = Path(work) / revision
+            shutil.copytree(source, candidate, symlinks=True)
+            if inventory(candidate) != selected:
+                raise RuntimeError('UCI package changed while preparing ' + revision)
+            for item in candidate.rglob('*'):
+                item.chmod(0o755 if item.is_dir() or item.name == 'laplace-uci-connect' else 0o644)
+            candidate.chmod(0o755)
+            candidate.rename(release)
+    if inventory(release) != selected or not os.access(release / 'laplace-uci-connect', os.X_OK):
+        raise RuntimeError('UCI release bytes or permissions differ from selected package: ' + revision)
+    return release
+
+
+def publish(installation, source, revision, prepare_only=False):
     c = json.loads(installation.read_text())
     if c['host'].lower() != socket.gethostname().lower().split('.')[0]:
         raise ValueError('Installation belongs to another host.')
@@ -85,32 +129,14 @@ def publish(installation, source, revision):
         return subprocess.check_output(
             ['systemctl', 'show', '-p', 'InvocationID', '--value', service], text=True).strip()
 
-    def inventory(directory):
-        result = {}
-        for item in directory.rglob('*'):
-            if item.is_symlink():
-                raise ValueError('Unexpected link in UCI release: ' + str(item))
-            if item.is_file():
-                result[item.relative_to(directory)] = hashlib.sha256(item.read_bytes()).digest()
-        return result
-
     if not os.access(install, os.W_OK):
         raise PermissionError(f"{install} must be writable by the declared deployment group {c.get('deploy_group')}")
     run(['systemctl', 'is-active', '--quiet', service + '-restart.path'])
     previous = invocation()
-    release = install / revision
-    if release.is_symlink():
-        raise ValueError('Refusing linked release directory: ' + str(release))
-    if not release.exists():
-        temporary = Path(tempfile.mkdtemp(prefix='.release-', dir=install))
-        shutil.copytree(source, temporary, dirs_exist_ok=True)
-        for item in temporary.rglob('*'):
-            if item.is_file():
-                item.chmod(0o755 if item.name == 'laplace-uci-connect' else 0o644)
-        temporary.chmod(0o755)
-        os.replace(temporary, release)
-    if inventory(source) != inventory(release):
-        raise RuntimeError('UCI release bytes differ from the selected package: ' + revision)
+    release = prepare_release(install, source, revision)
+    if prepare_only:
+        print(f'Prepared UCI connector {revision} in {release}')
+        return
     point_current(install, release)
     (install / '.restart').write_text(revision + '\n')
     listen = c['connector']['listen'].rstrip('/') + '/health/live'
@@ -136,11 +162,16 @@ def main():
     parser.add_argument('--secrets', help='Optional local JSON file containing UCI secret fields to write into state/secrets')
     parser.add_argument('--refresh', help='Rewrite the installed connector and restart its service.')
     parser.add_argument('--publish', help='Publish a new revision into an installed connector (deploy group; no root).')
+    parser.add_argument('--prepare-only', action='store_true', help='Verify and stage the package without switching or restarting.')
     parser.add_argument('--source', help='Published connector directory for --publish.')
     parser.add_argument('--revision', help='Source revision for --publish.')
     args = parser.parse_args()
+    if args.prepare_only and not args.publish:
+        parser.error('--prepare-only requires --publish')
     if args.publish:
-        publish(Path(args.publish), Path(args.source or ''), args.revision or '')
+        if not args.source:
+            parser.error('--publish requires --source')
+        publish(Path(args.publish), Path(args.source), args.revision or '', args.prepare_only)
         return
     if args.refresh:
         if os.geteuid() != 0:
@@ -194,15 +225,7 @@ def main():
     revision = c['revision']
     if not re.fullmatch(r'[a-f0-9]{7,64}', revision):
         raise ValueError('A source revision is required.')
-    release = install / revision
-    if not release.exists():
-        temporary = Path(tempfile.mkdtemp(prefix='.release-', dir=install))
-        shutil.copytree(source, temporary, dirs_exist_ok=True)
-        for item in temporary.rglob('*'):
-            if item.is_file():
-                item.chmod(0o755 if item.name == 'laplace-uci-connect' else 0o644)
-        temporary.chmod(0o755)
-        os.replace(temporary, release)
+    release = prepare_release(install, source, revision)
     point_current(install, release)
     connector = c['connector']
     scrub_connector(connector)
