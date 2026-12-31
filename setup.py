@@ -178,6 +178,14 @@ def main():
             parser.error('Run this refresh with sudo.')
         installed = Path(args.refresh)
         c = json.loads(installed.read_text())
+        delivered = Path('/opt/laplace/app/uci-connector/installations') / (c['host'] + '.json')
+        if delivered.is_file():
+            d = json.loads(delivered.read_text())
+            if d.get('host', '').lower() == c['host'].lower() and isinstance(d.get('connector'), dict):
+                scrub_connector(d['connector'])
+                for field in ('listen', 'profiles', 'engines'):
+                    if field in d['connector']:
+                        c['connector'][field] = d['connector'][field]
         scrub_connector(c['connector'])
         configuration = Path(c['configuration_directory'])
         account = pwd.getpwnam(c['user'])
