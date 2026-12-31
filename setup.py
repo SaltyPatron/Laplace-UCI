@@ -227,6 +227,15 @@ def main():
         service_owned = directory == state or directory.parent == state
         os.chown(directory, account.pw_uid if service_owned else 0, account.pw_gid)
     deploy_group = c.get('deploy_group')
+    if not deploy_group and c.get('host'):
+        declared = Path(__file__).resolve().parent / 'installations' / f"{c['host']}.json"
+        if declared.is_file():
+            try:
+                deploy_group = json.loads(declared.read_text()).get('deploy_group')
+                if deploy_group:
+                    c['deploy_group'] = deploy_group
+            except Exception:
+                pass
     if deploy_group:
         install.chmod(0o2775)
         os.chown(install, 0, grp.getgrnam(deploy_group).gr_gid)
