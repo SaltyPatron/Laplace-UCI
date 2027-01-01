@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text;
@@ -107,6 +108,24 @@ public sealed class ProcessConnection : IUciConnection
     private readonly Process process;
     private readonly TextConnection text;
     private readonly Task errors;
+    // The service identity supplies the credential. The installed profile selects
+    // the substrate even when a previously rendered credential names a legacy DB.
+    public static string BindDatabase(string? connection, string database)
+    {
+        if (string.IsNullOrWhiteSpace(connection))
+            throw new InvalidDataException("The UCI service has no LAPLACE_DB credential.");
+        var builder = new DbConnectionStringBuilder();
+        try { builder.ConnectionString = connection; }
+        catch (ArgumentException) { throw new InvalidDataException("Invalid UCI database credential format."); }
+        if (builder.Count == 0)
+            throw new InvalidDataException("Empty UCI database credential.");
+        builder.Remove("Initial Catalog");
+        builder.Remove("dbname");
+        // DbConnectionStringBuilder normalizes parsed keys to lower case.
+        builder["database"] = database;
+        return builder.ConnectionString;
+    }
+
     public ProcessConnection(EngineProfile profile, int limit)
     {
         var info = new ProcessStartInfo(profile.Transport == "ssh" ? "ssh" : profile.ResolveExecutable())
@@ -150,6 +169,11 @@ public sealed class ProcessConnection : IUciConnection
             {
                 if (value is null) info.Environment.Remove(key);
                 else info.Environment[key] = value;
+            }
+            if (profile.SubstrateDatabase is { } database)
+            {
+                info.Environment.TryGetValue("LAPLACE_DB", out var credential);
+                info.Environment["LAPLACE_DB"] = BindDatabase(credential, database);
             }
         }
         process = Process.Start(info) ?? throw new IOException("Engine process did not start.");

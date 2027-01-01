@@ -46,6 +46,7 @@ try
     {
         var id = parsed.Profile!;
         var profile = config.Get(id);
+        bool checkTables = profile.Variables.TryGetValue("LAPLACE_SYZYGY", out var tables) && !string.IsNullOrWhiteSpace(tables);
         if (command == "verify" && parsed.Endpoint is not null)
         {
             var endpoint = parsed.Endpoint;
@@ -64,12 +65,14 @@ try
         {
             lifetime.CancelAfter(TimeSpan.FromSeconds(120));
             var lines = new List<string>();
+            var native = profile.Implementation == "laplace-mono" ? new NativeReadback(profile.Knowledge) : null;
             async Task<string> Until(string prefix)
             {
                 while (await engine.ReceiveAsync(lifetime.Token) is { } line)
                 {
+                    native?.Observe(line);
                     if (line.StartsWith("info string ")) Console.Error.WriteLine(line);
-                    if (line.StartsWith("id ") || line == "bestmove" || line.StartsWith("bestmove ") || line.StartsWith("info string providers")
+                    if (line.StartsWith("option name UCI_Variant ") || line.StartsWith("id ") || line == "bestmove" || line.StartsWith("bestmove ") || line.StartsWith("info string providers")
                         || line.StartsWith("info string laplace database ") || line.StartsWith("info string laplace knowledge "))
                     {
                         if (lines.Count == 256) lines.RemoveAt(0);
@@ -80,13 +83,26 @@ try
                 throw new IOException($"Engine closed before {prefix}.");
             }
             await engine.SendAsync("uci", lifetime.Token); await Until("uciok");
-            await engine.SendAsync("isready", lifetime.Token); await Until("readyok");
+            async Task CheckReady()
+            {
+                await engine.SendAsync("isready", lifetime.Token);
+                await Until("readyok");
+                native?.Ready();
+            }
+            async Task CheckSearch(string position, bool endgame)
+            {
+                native?.BeginSearch();
+                await engine.SendAsync(position, lifetime.Token);
+                await engine.SendAsync("go depth 1", lifetime.Token);
+                string move = UciCli.ValidateBestMove(await Until("bestmove"));
+                native?.CheckMove(move, endgame);
+            }
+            await CheckReady();
             await engine.SendAsync("ucinewgame", lifetime.Token);
-            await engine.SendAsync("isready", lifetime.Token); await Until("readyok");
-            await engine.SendAsync("position startpos", lifetime.Token);
-            await engine.SendAsync("go depth 1", lifetime.Token);
-            var bestMoveLine = await Until("bestmove");
-            _ = UciCli.ValidateBestMove(bestMoveLine);
+            await CheckReady();
+            await CheckSearch("position startpos", false);
+            if (native != null && checkTables)
+                await CheckSearch("position fen 7k/8/8/8/8/4K3/2Q5/8 w - - 0 1", true);
             Console.WriteLine(JsonSerializer.Serialize(new { profile = id, profile.Implementation, profile.Environment,
                 profile.Knowledge, profile.Transport, profile.Endpoint, verifiedUtc = DateTimeOffset.UtcNow, lines }, ConnectorConfiguration.Json));
         }

@@ -32,6 +32,7 @@ public sealed record EngineProfile
     public required string Environment { get; init; }
     public required string Knowledge { get; init; }
     public required string Transport { get; init; }
+    public string? SubstrateDatabase { get; init; }
     public string? Executable { get; init; }
     public PublishedEngineRelease? Release { get; init; }
     public string[] Arguments { get; init; } = [];
@@ -73,6 +74,11 @@ public sealed record ConnectorConfiguration
             if (new[] { p.Label, p.Implementation, p.Environment, p.Knowledge }.Any(string.IsNullOrWhiteSpace)
                 || p.ConnectTimeoutSeconds is < 1 or > 120)
                 throw new InvalidDataException($"Profile {id} has missing identity or invalid timeout.");
+            if (p.SubstrateDatabase is { } database &&
+                (p.Transport != "process" || p.Implementation != "laplace-mono" ||
+                 database.Length == 0 || database.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_')) ||
+                 !p.Knowledge.EndsWith("/" + database, StringComparison.Ordinal)))
+                throw new InvalidDataException($"Profile {id}: declare a local Laplace database matching the knowledge label.");
             if (p.Transport is "process" or "ssh")
             {
                 if (p.Release is not null)

@@ -24,6 +24,7 @@
         "implementation": "laplace-mono",
         "environment": "production",
         "knowledge": "hart-server/laplace",
+        "substrateDatabase": "laplace",
         "transport": "process",
         "executable": "/opt/laplace/app/uci/laplace-uci",
         "arguments": [
@@ -45,6 +46,7 @@
           "LAPLACE_GRAMMARS": "/opt/laplace/app/cli/grammars",
           "LAPLACE_MANIFEST": "/opt/laplace/share/laplace/manifest",
           "LAPLACE_FIRMWARE": "/opt/laplace/share/laplace/firmware/program.firmware",
+          "LAPLACE_CHESS_FIRMWARE": "/opt/laplace/share/laplace/firmware/chess.firmware",
           "LAPLACE_OPS_LOG_DIR": "/var/lib/laplace-mono-uci/logs"
         },
         "workingDirectory": "/var/lib/laplace-mono-uci"
